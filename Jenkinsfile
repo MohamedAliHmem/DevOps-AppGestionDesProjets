@@ -1,58 +1,72 @@
-
 pipeline {
     agent any
 
-    options {
-        disableConcurrentBuilds()
-        timestamps()
+    environment {
+        SONAR_HOST_URL = 'http://192.168.33.10:9000'
+        SONAR_TOKEN = credentials('sonarqube-token')
+        DB_TEST_URL = 'jdbc:mysql://127.0.0.1:3306/test_db?createDatabaseIfNotExist=true'
     }
 
     stages {
-
-        stage('Checkout') {
+        stage('GIT') {
             steps {
-                echo 'Recuperation du code source'
-                checkout scm
+                git branch: 'main', url: 'https://github.com/MohamedAliHmem/DevOps-AppGestionDesProjets.git'
             }
         }
 
-        stage('Validation') {
+        stage('Build') {
             steps {
-                echo 'Verification de Docker Compose'
-                sh 'docker compose -p devops-appgestiondesprojets config -q'
+                dir('backend') {
+                    sh "chmod +x mvnw && ./mvnw clean compile -Dspring.datasource.url=\"${DB_TEST_URL}\""
+                }
             }
         }
 
-        stage('Build Backend et Frontend') {
+        stage('Tests') {
             steps {
-                echo 'Construction des images Docker'
-                sh 'docker compose -p devops-appgestiondesprojets build'
+                dir('backend') {
+                    sh "./mvnw test jacoco:report -Dspring.datasource.url=\"${DB_TEST_URL}\""
+                }
             }
         }
 
-        stage('Deploy') {
+        stage('SonarQube') {
             steps {
-                echo 'Deploiement de l application'
-                sh 'docker compose -p devops-appgestiondesprojets up -d --remove-orphans'
+                dir('backend') {
+                    withSonarQubeEnv('SonarQube-Server') {
+                        sh """
+                            ./mvnw org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
+                              -Dspring.datasource.url="${DB_TEST_URL}" \
+                              -Dsonar.projectKey=spring-boot-atelier5 \
+                              -Dsonar.host.url=${SONAR_HOST_URL} \
+                              -Dsonar.token=${SONAR_TOKEN} \
+                              -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
+                        """
+                    }
+                }
             }
         }
 
-        stage('Verification') {
+        stage('Quality Gate') {
             steps {
-                echo 'Verification des conteneurs'
-                sh 'docker compose -p devops-appgestiondesprojets ps'
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('Package') {
+            steps {
+                dir('backend') {
+                    sh './mvnw package -DskipTests'
+                }
             }
         }
     }
 
     post {
-        success {
-            echo 'CI/CD termine avec succes !'
-        }
-
-        failure {
-            echo 'Echec de la pipeline CI/CD.'
+        always {
+            junit allowEmptyResults: true, testResults: 'backend/target/surefire-reports/*.xml'
         }
     }
 }
-
